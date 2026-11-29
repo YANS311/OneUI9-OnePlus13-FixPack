@@ -356,8 +356,8 @@ class TestSystemUiSecondsPatcher(unittest.TestCase):
 class TestModuleAndSkillHygiene(unittest.TestCase):
     def test_module_prop_version_and_stealth_mounts(self):
         prop_text = (ROOT / "module" / "module.prop").read_text(encoding="utf-8")
-        self.assertIn("version=v1.3.1", prop_text)
-        self.assertIn("versionCode=131", prop_text)
+        self.assertIn("version=v1.3.2", prop_text)
+        self.assertIn("versionCode=132", prop_text)
 
         pfd = (ROOT / "module" / "post-fs-data.sh").read_text(encoding="utf-8")
         srv = (ROOT / "module" / "service.sh").read_text(encoding="utf-8")
@@ -407,6 +407,8 @@ class TestModuleAndSkillHygiene(unittest.TestCase):
         self.assertIn("diag,adb", usb)
         self.assertIn("mtp,conn_gadget", usb)
         self.assertIn("bind_adb_fallback", usb)
+        self.assertIn("INST_LOCK", usb)
+        self.assertIn("FAILFILE", usb)
         self.assertNotIn("0xEF", usb)
         self.assertNotIn('"$CFG/$_fn"', usb)
 

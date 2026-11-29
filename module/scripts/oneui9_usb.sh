@@ -6,12 +6,15 @@
 G1="/config/usb_gadget/g1"
 CFG="$G1/configs/b.1"
 PIDFILE="/data/local/tmp/.oneui9_usb.pid"
+INST_LOCK="/data/local/tmp/.oneui9_usb.inst"
 LOCKDIR="/data/local/tmp/.oneui9_usb.lock"
 FIFO="/data/local/tmp/.oneui9_usb.fifo"
 LOGFILE="/data/local/tmp/oneui9_usb.log"
+FAILFILE="/data/local/tmp/.oneui9_usb.fail"
 
 log_msg() {
     printf '%s %s\n' "$(date '+%m-%d %H:%M:%S' 2>/dev/null || echo '00-00 00:00:00')" "$*" >> "$LOGFILE" 2>/dev/null || true
+    chmod 0644 "$LOGFILE" 2>/dev/null || true
 }
 
 find_udc() {
@@ -114,17 +117,22 @@ acquire_lock() {
     while ! mkdir "$LOCKDIR" 2>/dev/null; do
         _tries=$((_tries + 1))
         if [ "$_tries" -ge 30 ]; then
-            rmdir "$LOCKDIR" 2>/dev/null || true
-            mkdir "$LOCKDIR" 2>/dev/null || return 1
-            break
+            _lpid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+            if [ -z "$_lpid" ] || [ ! -d "/proc/$_lpid" ]; then
+                rm -rf "$LOCKDIR" 2>/dev/null || true
+                mkdir "$LOCKDIR" 2>/dev/null || return 1
+                break
+            fi
+            return 1
         fi
         sleep 0.05 2>/dev/null || sleep 1
     done
+    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null || true
     return 0
 }
 
 release_lock() {
-    rmdir "$LOCKDIR" 2>/dev/null || true
+    rm -rf "$LOCKDIR" 2>/dev/null || true
 }
 
 bind_adb_fallback() {
@@ -136,12 +144,18 @@ bind_adb_fallback() {
     ensure_func_dir ffs.adb >/dev/null 2>&1 || true
     ln -sf "$G1/functions/ffs.adb" "$CFG/f1" 2>/dev/null || true
     ln -sf "$CFG" "$G1/os_desc/b.1" 2>/dev/null || true
-    printf '%s' "$_fb_udc" > "$G1/UDC" 2>/dev/null || true
-    if [ "$(cat "$G1/UDC" 2>/dev/null)" = "$_fb_udc" ]; then
-        setprop sys.usb.state adb
-        log_msg "fallback bound adb on $_fb_udc"
-        return 0
-    fi
+    wait_adb_ffs || true
+    _fb_try=0
+    while [ "$_fb_try" -lt 15 ]; do
+        printf '%s' "$_fb_udc" > "$G1/UDC" 2>/dev/null || true
+        if [ "$(cat "$G1/UDC" 2>/dev/null)" = "$_fb_udc" ]; then
+            setprop sys.usb.state adb
+            log_msg "fallback bound adb on $_fb_udc"
+            return 0
+        fi
+        _fb_try=$((_fb_try + 1))
+        sleep 0.15 2>/dev/null || sleep 1
+    done
     return 1
 }
 
@@ -173,11 +187,16 @@ apply_usb_config() {
     # Let init.qcom.usb.rc property trigger finish partial writes before we replace f1/f2 cleanly
     sleep 0.06 2>/dev/null || true
 
+    # Re-check inside lock in case another event already bound this exact mode
+    if [ "$(getprop sys.usb.state 2>/dev/null)" = "$_cfg" ] && [ "$(cat "$G1/UDC" 2>/dev/null)" = "$_udc" ] && [ -L "$CFG/f1" ] && [ ! -L "$CFG/ffs.mtp" ] && [ ! -L "$CFG/ffs.adb" ] && [ -L "$G1/os_desc/b.1" ]; then
+        release_lock
+        return 0
+    fi
+
     _need_adb=0
     case "$_cfg" in
         *adb*)
             _need_adb=1
-            wait_adb_ffs || true
             ;;
     esac
 
@@ -275,6 +294,10 @@ apply_usb_config() {
             ;;
     esac
 
+    if [ "$_need_adb" -eq 1 ]; then
+        wait_adb_ffs || true
+    fi
+
     _bound=0
     _retry=0
     while [ "$_retry" -lt 12 ]; do
@@ -289,6 +312,7 @@ apply_usb_config() {
     done
 
     if [ "$_bound" -eq 1 ]; then
+        rm -f "$FAILFILE" 2>/dev/null || true
         setprop sys.usb.state "$_cfg"
         log_msg "bound $_cfg on $_udc (f1=$(readlink "$CFG/f1" 2>/dev/null) f2=$(readlink "$CFG/f2" 2>/dev/null))"
         release_lock
@@ -296,7 +320,8 @@ apply_usb_config() {
     fi
 
     if [ "$_need_adb" -eq 1 ]; then
-        log_msg "failed to bind $_cfg cleanly, keeping adb alive"
+        printf '%s %s\n' "$(date +%s 2>/dev/null || echo 0)" "$_cfg" > "$FAILFILE" 2>/dev/null || true
+        log_msg "failed to bind $_cfg cleanly, keeping adb alive (15s cooldown)"
         bind_adb_fallback "$_udc" || true
     fi
 
@@ -320,6 +345,7 @@ sync_usb_state() {
 
     case "$_cfg" in
         ""|none|charging|sec_charging)
+            rm -f "$FAILFILE" 2>/dev/null || true
             _exp="$_cfg"
             [ -z "$_exp" ] && _exp="none"
             if [ -n "$_cur_udc" ] || [ "$_state" != "$_exp" ]; then
@@ -329,7 +355,23 @@ sync_usb_state() {
             ;;
     esac
 
-    if [ "$_state" != "$_cfg" ] || [ -z "$_cur_udc" ] || [ "$_cls" != "0x00" ]; then
+    # During 15s cooldown after a failed composite bind, keep ADB stable without unbinding UDC
+    if [ -f "$FAILFILE" ] && [ "$_state" = "adb" ] && [ -n "$_cur_udc" ] && [ -L "$CFG/f1" ]; then
+        read -r _f_ts _f_cfg < "$FAILFILE" 2>/dev/null || true
+        if [ "$_f_cfg" = "$_cfg" ] && [ -n "$_f_ts" ]; then
+            _now="$(date +%s 2>/dev/null || echo 0)"
+            if [ $((_now - _f_ts)) -lt 15 ]; then
+                return 0
+            fi
+        fi
+    fi
+
+    _cls_ok=0
+    case "$_cls" in
+        0x00|0x0|0) _cls_ok=1 ;;
+    esac
+
+    if [ "$_state" != "$_cfg" ] || [ -z "$_cur_udc" ] || [ "$_cls_ok" -eq 0 ]; then
         apply_usb_config "$_cfg"
         return 0
     fi
@@ -353,9 +395,17 @@ if [ "${1:-}" = "--apply" ]; then
     exit $?
 fi
 
-# Single-instance PID guard using tr '\0' ' ' cmdline inspection
-if [ -f "$PIDFILE" ]; then
-    _oldpid="$(cat "$PIDFILE" 2>/dev/null)"
+# Atomic single-instance guard using mkdir + cmdline inspection
+_inst_ok=0
+_inst_try=0
+while [ "$_inst_try" -lt 3 ]; do
+    if mkdir "$INST_LOCK" 2>/dev/null; then
+        printf '%s\n' "$$" > "$INST_LOCK/pid" 2>/dev/null || true
+        _inst_ok=1
+        break
+    fi
+    _oldpid="$(cat "$INST_LOCK/pid" 2>/dev/null)"
+    [ -z "$_oldpid" ] && _oldpid="$(cat "$PIDFILE" 2>/dev/null)"
     if [ -n "$_oldpid" ] && [ -d "/proc/$_oldpid" ]; then
         _cmd="$(tr '\0' ' ' < "/proc/$_oldpid/cmdline" 2>/dev/null)"
         case "$_cmd" in
@@ -364,7 +414,10 @@ if [ -f "$PIDFILE" ]; then
                 ;;
         esac
     fi
-fi
+    rm -rf "$INST_LOCK" 2>/dev/null || true
+    _inst_try=$((_inst_try + 1))
+done
+[ "$_inst_ok" -eq 1 ] || exit 0
 printf '%s\n' "$$" > "$PIDFILE"
 
 LOGCAT_PID=""
@@ -373,12 +426,12 @@ TICK_PID=""
 cleanup_daemon() {
     [ -n "$LOGCAT_PID" ] && kill "$LOGCAT_PID" 2>/dev/null || true
     [ -n "$TICK_PID" ] && kill "$TICK_PID" 2>/dev/null || true
-    rm -f "$FIFO" "$PIDFILE" 2>/dev/null || true
-    rmdir "$LOCKDIR" 2>/dev/null || true
+    rm -f "$FIFO" "$PIDFILE" "$FAILFILE" 2>/dev/null || true
+    rm -rf "$LOCKDIR" "$INST_LOCK" 2>/dev/null || true
 }
 trap cleanup_daemon EXIT INT TERM
 
-rmdir "$LOCKDIR" 2>/dev/null || true
+rm -rf "$LOCKDIR" 2>/dev/null || true
 sync_usb_state
 
 rm -f "$FIFO" 2>/dev/null || true

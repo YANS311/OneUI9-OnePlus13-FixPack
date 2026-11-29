@@ -113,10 +113,12 @@ fi
 if [ -f "$MODS_DIR/oneui9_usb.sh" ] && [ -f /vendor/bin/oneui9_usb.sh ]; then
     stealth_bind_mount "$MODS_DIR/oneui9_usb.sh" /vendor/bin/oneui9_usb.sh 0755
 fi
-pkill -f 'oneui9_usb\.sh' 2>/dev/null || true
-rm -f /data/local/tmp/.oneui9_usb.pid 2>/dev/null || true
-rmdir /data/local/tmp/.oneui9_usb.lock 2>/dev/null || true
-if [ -x "$MODS_DIR/oneui9_usb.sh" ]; then
+pkill -9 -f 'oneui9_usb\.sh' 2>/dev/null || true
+sleep 0.2
+rm -rf /data/local/tmp/.oneui9_usb.pid /data/local/tmp/.oneui9_usb.lock /data/local/tmp/.oneui9_usb.inst /data/local/tmp/.oneui9_usb.fail 2>/dev/null || true
+if [ -x /vendor/bin/oneui9_usb.sh ]; then
+    nohup /vendor/bin/oneui9_usb.sh >/dev/null 2>&1 &
+elif [ -x "$MODS_DIR/oneui9_usb.sh" ]; then
     nohup "$MODS_DIR/oneui9_usb.sh" >/dev/null 2>&1 &
 elif [ -x "$MODDIR/scripts/oneui9_usb.sh" ]; then
     nohup "$MODDIR/scripts/oneui9_usb.sh" >/dev/null 2>&1 &

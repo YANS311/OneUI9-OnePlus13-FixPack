@@ -329,7 +329,37 @@ apply_usb_config() {
     return 1
 }
 
+PREV_ONLINE=""
+
+is_screen_unlocked() {
+    _win="$(dumpsys window policy 2>/dev/null)"
+    case "$_win" in
+        *mShowingLockscreen=false*|*isKeyguardShowing=false*|*showing=false*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 sync_usb_state() {
+    _online="$(cat /sys/class/power_supply/usb/online 2>/dev/null)"
+    if [ "$_online" = "1" ] && [ "$PREV_ONLINE" = "0" ]; then
+        rm -f "$FAILFILE" 2>/dev/null || true
+        log_msg "usb online edge 0->1 detected"
+        sleep 0.8 2>/dev/null || sleep 1
+        _cur_cfg_e="$(getprop sys.usb.config 2>/dev/null)"
+        case "$_cur_cfg_e" in
+            *mtp*|*ptp*|*rndis*)
+                ;;
+            *)
+                if is_screen_unlocked; then
+                    svc usb setFunctions mtp >/dev/null 2>&1 || true
+                fi
+                ;;
+        esac
+    fi
+    [ -n "$_online" ] && PREV_ONLINE="$_online"
+
     _cfg="$(getprop sys.usb.config 2>/dev/null)"
     if [ -z "$_cfg" ]; then
         _pcfg="$(getprop persist.sys.usb.config 2>/dev/null)"
@@ -457,9 +487,9 @@ if mkfifo "$FIFO" 2>/dev/null; then
         trap - EXIT INT TERM
         while true; do
             if [ "$(cat /sys/class/power_supply/usb/online 2>/dev/null)" = "1" ]; then
-                sleep 0.4 2>/dev/null || sleep 1
+                sleep 0.2 2>/dev/null || sleep 1
             else
-                sleep 3
+                sleep 1
             fi
             printf 'tick\n' >&3
         done
@@ -472,6 +502,6 @@ if mkfifo "$FIFO" 2>/dev/null; then
 else
     while true; do
         sync_usb_state
-        sleep 0.4 2>/dev/null || sleep 1
+        sleep 0.2 2>/dev/null || sleep 1
     done
 fi

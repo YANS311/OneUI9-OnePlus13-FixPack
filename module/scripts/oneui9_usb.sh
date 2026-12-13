@@ -300,11 +300,14 @@ apply_usb_config() {
 
     _bound=0
     _retry=0
-    while [ "$_retry" -lt 12 ]; do
+    while [ "$_retry" -lt 35 ]; do
         printf '%s' "$_udc" > "$G1/UDC" 2>/dev/null || true
         _cur_udc="$(cat "$G1/UDC" 2>/dev/null)"
         if [ "$_cur_udc" = "$_udc" ]; then
             _bound=1
+            break
+        fi
+        if [ "$(getprop sys.usb.config 2>/dev/null)" != "$_cfg" ]; then
             break
         fi
         _retry=$((_retry + 1))
@@ -343,13 +346,17 @@ is_screen_unlocked() {
 
 sync_usb_state() {
     _online="$(cat /sys/class/power_supply/usb/online 2>/dev/null)"
-    if [ "$_online" = "1" ] && [ "$PREV_ONLINE" = "0" ]; then
+    if [ "$_online" = "1" ] && { [ "$PREV_ONLINE" = "0" ] || [ -z "$PREV_ONLINE" ]; }; then
         rm -f "$FAILFILE" 2>/dev/null || true
-        log_msg "usb online edge 0->1 detected"
+        log_msg "usb online edge ${PREV_ONLINE:-init}->1 detected"
         sleep 0.8 2>/dev/null || sleep 1
         _cur_cfg_e="$(getprop sys.usb.config 2>/dev/null)"
+        _cur_udc_e="$(cat "$G1/UDC" 2>/dev/null)"
         case "$_cur_cfg_e" in
             *mtp*|*ptp*|*rndis*)
+                if [ -z "$_cur_udc_e" ] && is_screen_unlocked; then
+                    svc usb setFunctions mtp >/dev/null 2>&1 || true
+                fi
                 ;;
             *)
                 if is_screen_unlocked; then

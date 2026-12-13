@@ -356,8 +356,8 @@ class TestSystemUiSecondsPatcher(unittest.TestCase):
 class TestModuleAndSkillHygiene(unittest.TestCase):
     def test_module_prop_version_and_stealth_mounts(self):
         prop_text = (ROOT / "module" / "module.prop").read_text(encoding="utf-8")
-        self.assertIn("version=v1.3.3", prop_text)
-        self.assertIn("versionCode=133", prop_text)
+        self.assertIn("version=v1.3.4", prop_text)
+        self.assertIn("versionCode=134", prop_text)
 
         pfd = (ROOT / "module" / "post-fs-data.sh").read_text(encoding="utf-8")
         srv = (ROOT / "module" / "service.sh").read_text(encoding="utf-8")

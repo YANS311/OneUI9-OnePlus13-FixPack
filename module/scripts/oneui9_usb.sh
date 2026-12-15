@@ -11,6 +11,7 @@ LOCKDIR="/data/local/tmp/.oneui9_usb.lock"
 FIFO="/data/local/tmp/.oneui9_usb.fifo"
 LOGFILE="/data/local/tmp/oneui9_usb.log"
 FAILFILE="/data/local/tmp/.oneui9_usb.fail"
+OVRFILE="/data/local/tmp/.oneui9_usb.ovr"
 
 log_msg() {
     printf '%s %s\n' "$(date '+%m-%d %H:%M:%S' 2>/dev/null || echo '00-00 00:00:00')" "$*" >> "$LOGFILE" 2>/dev/null || true
@@ -116,7 +117,7 @@ acquire_lock() {
     _tries=0
     while ! mkdir "$LOCKDIR" 2>/dev/null; do
         _tries=$((_tries + 1))
-        if [ "$_tries" -ge 30 ]; then
+        if [ "$_tries" -ge 80 ]; then
             _lpid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
             if [ -z "$_lpid" ] || [ ! -d "/proc/$_lpid" ]; then
                 rm -rf "$LOCKDIR" 2>/dev/null || true
@@ -301,6 +302,7 @@ apply_usb_config() {
     _bound=0
     _retry=0
     while [ "$_retry" -lt 35 ]; do
+        [ -f "$OVRFILE" ] && break
         printf '%s' "$_udc" > "$G1/UDC" 2>/dev/null || true
         _cur_udc="$(cat "$G1/UDC" 2>/dev/null)"
         if [ "$_cur_udc" = "$_udc" ]; then
@@ -333,6 +335,7 @@ apply_usb_config() {
 }
 
 PREV_ONLINE=""
+NONE_SINCE=0
 
 is_screen_unlocked() {
     _win="$(dumpsys window policy 2>/dev/null)"
@@ -388,9 +391,23 @@ sync_usb_state() {
             if [ -n "$_cur_udc" ] || [ "$_state" != "$_exp" ]; then
                 apply_usb_config "$_cfg"
             fi
+            if [ "$_online" = "1" ] && { [ -z "$_cfg" ] || [ "$_cfg" = "none" ]; }; then
+                _nnow="$(date +%s 2>/dev/null || echo 0)"
+                if [ "$NONE_SINCE" -eq 0 ]; then
+                    NONE_SINCE="$_nnow"
+                elif [ $((_nnow - NONE_SINCE)) -ge 3 ]; then
+                    NONE_SINCE=0
+                    log_msg "stuck in none while usb online, recovering adb"
+                    setprop sys.usb.config adb 2>/dev/null || true
+                    apply_usb_config adb || true
+                fi
+            else
+                NONE_SINCE=0
+            fi
             return 0
             ;;
     esac
+    NONE_SINCE=0
 
     # During 15s cooldown after a failed composite bind, keep ADB stable without unbinding UDC
     if [ -f "$FAILFILE" ] && [ "$_state" = "adb" ] && [ -n "$_cur_udc" ] && [ -L "$CFG/f1" ]; then
@@ -422,12 +439,14 @@ sync_usb_state() {
 
 # Synchronous CLI mode: oneui9_usb.sh --apply [config]
 if [ "${1:-}" = "--apply" ]; then
+    printf '1\n' > "$OVRFILE" 2>/dev/null || true
     if [ -n "${2:-}" ]; then
         _target="$2"
         setprop sys.usb.config "$_target"
     else
         _target="$(getprop sys.usb.config 2>/dev/null)"
     fi
+    rm -f "$OVRFILE" 2>/dev/null || true
     apply_usb_config "$_target"
     exit $?
 fi
